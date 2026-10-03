@@ -1,13 +1,13 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Platforms>AnyCPU;x64</Platforms>
     <Authors>Nozomu-san</Authors>
-    <FileVersion>10.09.2026.0</FileVersion>
-    <AssemblyVersion>10.09.2026.0</AssemblyVersion>
+    <FileVersion>04.10.2026.0</FileVersion>
+    <AssemblyVersion>04.10.2026.0</AssemblyVersion>
     <AssemblyTitle>Standard Data Pipeline Processor</AssemblyTitle>
   </PropertyGroup>
 

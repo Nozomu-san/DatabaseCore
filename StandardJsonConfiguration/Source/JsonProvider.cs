@@ -102,17 +102,12 @@ internal sealed class JsonProvider<T> : IDataProvider<T>
                 $"JSON '{Name}' is {bytes} bytes and exceeds the configured limit of {maximum} bytes."));
 }
 
-internal sealed class FixedJsonProvider<T> : IDataProvider<T>
+internal sealed class FixedJsonProvider<T>(
+    DataProviderResult<T> result) : IDataProvider<T>
 {
-    private readonly DataProviderResult<T> _result;
+    private readonly DataProviderResult<T> _result = result;
 
-    internal FixedJsonProvider(DataProviderResult<T> result)
-    {
-        _result = result;
-        Name = result.Source;
-    }
-
-    public string Name { get; }
+    public string Name { get; } = result.Source;
 
     public Task<DataProviderResult<T>> LoadAsync(
         CancellationToken cancellationToken)

@@ -43,7 +43,7 @@ public static class DataPipeline
                 orderedProviders.Length,
                 ResolveConcurrency(effectivePolicy.MaximumConcurrentProviders));
             Dictionary<Task<DataProviderResult<T>>, int> inFlight =
-                new(concurrency);
+                [with(concurrency)];
             DataProviderResult<T>?[] ready =
                 new DataProviderResult<T>?[orderedProviders.Length];
             using CancellationTokenSource pipelineCancellation =
@@ -67,7 +67,8 @@ public static class DataPipeline
 
             try
             {
-                while (inFlight.Count != 0 && completed)
+                providerLoop:
+                while (inFlight.Count != 0)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
@@ -104,7 +105,7 @@ public static class DataPipeline
                             {
                                 completed = false;
                                 pipelineCancellation.Cancel();
-                                break;
+                                break providerLoop;
                             }
                         }
                         else

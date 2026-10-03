@@ -153,14 +153,11 @@ public static class StandardJsonConfiguration
         }
     }
 
-    private sealed class ModuleAdapter<T> : IDataModule<T>
+    private sealed class ModuleAdapter<T>(
+        IJsonConfigurationModule<T> inner) : IDataModule<T>
     {
-        private readonly IJsonConfigurationModule<T> _inner;
-
-        internal ModuleAdapter(IJsonConfigurationModule<T> inner)
-        {
-            _inner = inner ?? throw new ArgumentNullException(nameof(inner));
-        }
+        private readonly IJsonConfigurationModule<T> _inner =
+            inner ?? throw new ArgumentNullException(nameof(inner));
 
         public string DataType => _inner.DataType;
         public T CreateDefault() => _inner.CreateDefault();

@@ -7,7 +7,7 @@ public enum JsonSourceKind
     Hybrid
 }
 
-public abstract class JsonLayout(JsonSourceKind kind)
+public closed class JsonLayout(JsonSourceKind kind)
 {
     public JsonSourceKind Kind { get; } = kind;
 

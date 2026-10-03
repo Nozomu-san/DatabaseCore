@@ -5,19 +5,16 @@ namespace StandardJsonConfiguration.Source;
 
 public sealed class JsonContract<T>
 {
-    private JsonSerializerOptions _options =
-        new(JsonSerializerDefaults.General)
-        {
-            AllowTrailingCommas = true,
-            ReadCommentHandling = JsonCommentHandling.Skip,
-            WriteIndented = true
-        };
-
     public JsonSerializerOptions Options
     {
-        get => _options;
-        set => _options = value ?? throw new ArgumentNullException(nameof(value));
-    }
+        get;
+        set => field = value ?? throw new ArgumentNullException(nameof(value));
+    } = new(JsonSerializerDefaults.General)
+    {
+        AllowTrailingCommas = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        WriteIndented = true
+    };
 
     public JsonTypeInfo<T>? TypeInfo { get; set; }
 }
