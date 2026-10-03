@@ -1,6 +1,6 @@
 # Database Core
 
-# [English](README.md) | [Tiếng Việt](README_VI.md)[cite: 1, 2]
+# [English](README.md) | [Tiếng Việt](README_VI.md)
 
 ## Giới thiệu
 - Được phát triển song song với [Community Script Hook V .NET Core](https://github.com/Nozomu-san/CommunityScriptHookVDotNetCore), DatabaseCore là một thiết kế dựa trên Json để tổ chức dữ liệu.
