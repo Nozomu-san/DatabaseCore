@@ -4,7 +4,8 @@ public enum PrimaryWriteBackMode
 {
     Never,
     MissingOnly,
-    Explicit
+    Explicit,
+    Normalize
 }
 
 public enum JsonProviderFailureMode

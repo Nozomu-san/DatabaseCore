@@ -1,24 +1,24 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
-
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Platforms>AnyCPU;x64</Platforms>
-    <Authors>Nozomu-san</Authors>
-    <AssemblyVersion>04.10.2026.0</AssemblyVersion>
-    <FileVersion>04.10.2026.0</FileVersion>
+    <Platforms>x64</Platforms>
     <AssemblyTitle>Generic JSON Configuration Standard</AssemblyTitle>
+    <Authors>Nozomu-san</Authors>
+    <AssemblyVersion>31.12.2026.0</AssemblyVersion>
+    <FileVersion>31.12.2026.0</FileVersion>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
   </PropertyGroup>
-
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <WarningLevel>9999</WarningLevel>
+  </PropertyGroup>
   <ItemGroup>
     <Folder Include="Source\" />
   </ItemGroup>
-
   <ItemGroup>
     <Reference Include="StandardDataPipeline">
       <HintPath>..\StandardDataPipeline\bin\x64\Release\net11.0\StandardDataPipeline.dll</HintPath>
     </Reference>
   </ItemGroup>
-
 </Project>

@@ -7,16 +7,37 @@ public static class JsonStore
     private const int BufferSize = 64 * 1024;
     private static readonly byte[] TrailingNewLine = [(byte)'\n'];
 
-    public static async Task<bool> WriteIfChangedAsync<T>(
+    public static Task<bool> WriteIfChangedAsync<T>(
         string path,
         T value,
         JsonContract<T> contract,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        WriteCoreAsync(path, value, contract, false, cancellationToken);
+
+    public static Task<bool> CreateIfMissingAsync<T>(
+        string path,
+        T value,
+        JsonContract<T> contract,
+        CancellationToken cancellationToken = default) =>
+        WriteCoreAsync(path, value, contract, true, cancellationToken);
+
+    private static async Task<bool> WriteCoreAsync<T>(
+        string path,
+        T value,
+        JsonContract<T> contract,
+        bool missingOnly,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(contract);
 
+        cancellationToken.ThrowIfCancellationRequested();
         string target = Path.GetFullPath(path);
+        if (missingOnly && File.Exists(target))
+        {
+            return false;
+        }
+
         string? directory = Path.GetDirectoryName(target);
         if (!string.IsNullOrWhiteSpace(directory))
         {
@@ -32,7 +53,7 @@ public static class JsonStore
 
         try
         {
-            await using (FileStream output = new(
+            FileStream output = new(
                 temporary,
                 new FileStreamOptions
                 {
@@ -41,7 +62,8 @@ public static class JsonStore
                     Share = FileShare.None,
                     BufferSize = BufferSize,
                     Options = FileOptions.Asynchronous | FileOptions.SequentialScan
-                }))
+                });
+            await using (output.ConfigureAwait(false))
             {
                 await JsonSerialization.SerializeAsync(
                     output,
@@ -54,7 +76,7 @@ public static class JsonStore
                 await output.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            if (await ContentsEqualAsync(
+            if (!missingOnly && await ContentsEqualAsync(
                 target,
                 temporary,
                 cancellationToken).ConfigureAwait(false))
@@ -62,10 +84,17 @@ public static class JsonStore
                 return false;
             }
 
-            await Task.Run(
-                () => File.Move(temporary, target, overwrite: true),
-                cancellationToken).ConfigureAwait(false);
-            return true;
+            try
+            {
+                await Task.Run(
+                    () => File.Move(temporary, target, overwrite: !missingOnly),
+                    cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (IOException) when (missingOnly && File.Exists(target))
+            {
+                return false;
+            }
         }
         finally
         {
@@ -89,8 +118,10 @@ public static class JsonStore
     {
         try
         {
-            await using FileStream left = OpenSequentialRead(leftPath);
-            await using FileStream right = OpenSequentialRead(rightPath);
+            FileStream left = OpenSequentialRead(leftPath);
+            await using var closingLeft = left.ConfigureAwait(false);
+            FileStream right = OpenSequentialRead(rightPath);
+            await using var closingRight = right.ConfigureAwait(false);
 
             if (left.Length != right.Length)
             {
@@ -101,29 +132,26 @@ public static class JsonStore
             byte[] rightBuffer = ArrayPool<byte>.Shared.Rent(BufferSize);
             try
             {
-                while (true)
+                long remaining = left.Length;
+                while (remaining > 0)
                 {
-                    int leftRead = await left.ReadAsync(
-                        leftBuffer.AsMemory(0, BufferSize),
+                    int count = (int)Math.Min(BufferSize, remaining);
+                    await left.ReadExactlyAsync(
+                        leftBuffer.AsMemory(0, count),
                         cancellationToken).ConfigureAwait(false);
-                    int rightRead = await right.ReadAsync(
-                        rightBuffer.AsMemory(0, BufferSize),
+                    await right.ReadExactlyAsync(
+                        rightBuffer.AsMemory(0, count),
                         cancellationToken).ConfigureAwait(false);
+                    if (!leftBuffer.AsSpan(0, count)
+                        .SequenceEqual(rightBuffer.AsSpan(0, count)))
+                    {
+                        return false;
+                    }
 
-                    if (leftRead != rightRead)
-                    {
-                        return false;
-                    }
-                    if (leftRead == 0)
-                    {
-                        return true;
-                    }
-                    if (!leftBuffer.AsSpan(0, leftRead)
-                        .SequenceEqual(rightBuffer.AsSpan(0, rightRead)))
-                    {
-                        return false;
-                    }
+                    remaining -= count;
                 }
+
+                return left.Position == left.Length && right.Position == right.Length;
             }
             finally
             {

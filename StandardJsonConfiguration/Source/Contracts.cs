@@ -17,6 +17,17 @@ public sealed class JsonContract<T>
     };
 
     public JsonTypeInfo<T>? TypeInfo { get; set; }
+
+    public IReadOnlySet<string> UnavailableKeys
+    {
+        get;
+        set => field = value ?? throw new ArgumentNullException(nameof(value));
+    } = new HashSet<string>(StringComparer.Ordinal);
+}
+
+public interface IJsonSourced
+{
+    string Source { get; set; }
 }
 
 public enum JsonConfigurationSeverity

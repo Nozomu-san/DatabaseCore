@@ -6,6 +6,7 @@ internal static class JsonProviderCatalog
 {
     internal static async Task<IReadOnlyList<IDataProvider<T>>> BuildAsync<T>(
         JsonLayout layout,
+        Func<T> createDefault,
         JsonContract<T> contract,
         JsonConfigurationPolicy policy,
         CancellationToken cancellationToken)
@@ -20,7 +21,8 @@ internal static class JsonProviderCatalog
             providers.Add(new JsonProvider<T>(
                 primaryPath,
                 contract,
-                policy.MaximumFileBytes));
+                policy.MaximumFileBytes,
+                policy.PrimaryWriteBack is PrimaryWriteBackMode.Normalize ? createDefault : null));
         }
 
         if (layout.AddonDirectory is not string addonDirectory)

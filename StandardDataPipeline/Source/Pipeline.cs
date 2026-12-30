@@ -13,6 +13,7 @@ public static class DataPipeline
 
         DataPipelinePolicy effectivePolicy = policy ?? new DataPipelinePolicy();
         ValidatePolicy(effectivePolicy);
+        cancellationToken.ThrowIfCancellationRequested();
 
         IDataProvider<T>[] orderedProviders = [.. providers];
         for (int index = 0; index < orderedProviders.Length; ++index)
@@ -25,8 +26,8 @@ public static class DataPipeline
             }
         }
 
-        T current = module.CreateDefault();
         bool hasCurrent = effectivePolicy.StartWithDefault;
+        T current = hasCurrent ? module.CreateDefault() : default!;
         bool completed = true;
         List<string> applied = [];
         List<DataValidationIssue> issues = [];
@@ -42,7 +43,7 @@ public static class DataPipeline
             int concurrency = Math.Min(
                 orderedProviders.Length,
                 ResolveConcurrency(effectivePolicy.MaximumConcurrentProviders));
-            Dictionary<Task<DataProviderResult<T>>, int> inFlight =
+            Dictionary<int, Task<DataProviderResult<T>>> inFlight =
                 [with(concurrency)];
             DataProviderResult<T>?[] ready =
                 new DataProviderResult<T>?[orderedProviders.Length];
@@ -53,39 +54,34 @@ public static class DataPipeline
 
             void StartProvider(int index)
             {
+                pipelineCancellation.Token.ThrowIfCancellationRequested();
                 Task<DataProviderResult<T>> task = LoadProviderAsync(
                     orderedProviders[index],
                     effectivePolicy.ProviderTimeout,
                     pipelineCancellation.Token);
-                inFlight.Add(task, index);
-            }
-
-            for (; nextProvider < concurrency; ++nextProvider)
-            {
-                StartProvider(nextProvider);
+                inFlight.Add(index, task);
             }
 
             try
             {
+                for (; nextProvider < concurrency; ++nextProvider)
+                {
+                    StartProvider(nextProvider);
+                }
+
                 providerLoop:
                 while (inFlight.Count != 0)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
                     Task<DataProviderResult<T>> finished =
-                        await Task.WhenAny(inFlight.Keys).ConfigureAwait(false);
-                    int finishedIndex = inFlight[finished];
-                    inFlight.Remove(finished);
+                        await Task.WhenAny(inFlight.Values).ConfigureAwait(false);
+                    int finishedIndex = inFlight.First(pair => ReferenceEquals(pair.Value, finished)).Key;
+                    inFlight.Remove(finishedIndex);
 
                     ready[finishedIndex] = NormalizeResult(
                         orderedProviders[finishedIndex],
                         await finished.ConfigureAwait(false));
-
-                    if (nextProvider < orderedProviders.Length)
-                    {
-                        StartProvider(nextProvider);
-                        ++nextProvider;
-                    }
 
                     while (nextToApply < ready.Length &&
                            ready[nextToApply] is DataProviderResult<T> result)
@@ -104,7 +100,6 @@ public static class DataPipeline
                                     result.Status) is ProviderFailureMode.Stop)
                             {
                                 completed = false;
-                                pipelineCancellation.Cancel();
                                 break providerLoop;
                             }
                         }
@@ -126,25 +121,42 @@ public static class DataPipeline
 
                         ++nextToApply;
                     }
+
+                    while (nextProvider < orderedProviders.Length &&
+                           nextProvider - nextToApply < concurrency)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        StartProvider(nextProvider);
+                        ++nextProvider;
+                    }
                 }
             }
             finally
             {
-                pipelineCancellation.Cancel();
-                foreach (Task<DataProviderResult<T>> pending in inFlight.Keys)
+                try
                 {
-                    ObserveIncomplete(pending);
+                    await pipelineCancellation.CancelAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    await Task.WhenAll(inFlight.Values.Select(
+                        static pending => ObserveCompletionAsync(pending))).ConfigureAwait(false);
                 }
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         if (!hasCurrent)
         {
+            completed = false;
+            issues.Add(new(DataValidationSeverity.Error, "No data source was applied and built-in defaults were disabled."));
             current = module.CreateDefault();
         }
-
-        DataValidationResult validation = module.Validate(current);
-        issues.AddRange(validation.Issues);
+        else
+        {
+            DataValidationResult validation = module.Validate(current);
+            issues.AddRange(validation.Issues);
+        }
 
         return new(
             current,
@@ -159,115 +171,52 @@ public static class DataPipeline
         TimeSpan? timeout,
         CancellationToken cancellationToken)
     {
-        CancellationTokenSource? providerCancellation = null;
-        CancellationToken providerToken = cancellationToken;
-
-        if (timeout is TimeSpan duration &&
-            duration != Timeout.InfiniteTimeSpan)
-        {
-            providerCancellation =
-                CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            providerCancellation.CancelAfter(duration);
-            providerToken = providerCancellation.Token;
-        }
-
-        Task<DataProviderResult<T>>? providerTask = null;
-
+        using CancellationTokenSource deadline =
+            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        CancellationToken providerToken = deadline.Token;
         try
         {
-            providerTask = provider.LoadAsync(providerToken);
-            if (providerTask is null)
+            deadline.CancelAfter(timeout ?? Timeout.InfiniteTimeSpan);
+            providerToken.ThrowIfCancellationRequested();
+            Task<DataProviderResult<T>>? task = provider.LoadAsync(providerToken);
+            if (task is null)
             {
                 return DataProviderResult<T>.Failure(
-                    DataProviderStatus.Invalid,
-                    provider.Name,
-                    new DataValidationIssue(
-                        DataValidationSeverity.Error,
+                    DataProviderStatus.Invalid, provider.Name,
+                    new DataValidationIssue(DataValidationSeverity.Error,
                         $"Data provider '{provider.Name}' returned no task."));
             }
-
-            if (timeout is TimeSpan wait &&
-                wait != Timeout.InfiniteTimeSpan)
-            {
-                return await providerTask
-                    .WaitAsync(wait, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-
-            return await providerTask
-                .WaitAsync(cancellationToken)
-                .ConfigureAwait(false);
+            DataProviderResult<T> result = await task.ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            providerToken.ThrowIfCancellationRequested();
+            return result;
         }
-        catch (TimeoutException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            providerCancellation?.Cancel();
-            if (providerTask is not null)
-            {
-                ObserveIncomplete(providerTask);
-            }
-
-            return DataProviderResult<T>.Failure(
-                DataProviderStatus.Unavailable,
-                provider.Name,
-                new DataValidationIssue(
-                    DataValidationSeverity.Error,
-                    $"Data provider '{provider.Name}' exceeded its configured timeout."));
-        }
-        catch (OperationCanceledException)
-            when (!cancellationToken.IsCancellationRequested &&
-                  providerCancellation?.IsCancellationRequested is true)
-        {
-            if (providerTask is not null)
-            {
-                ObserveIncomplete(providerTask);
-            }
-
-            return DataProviderResult<T>.Failure(
-                DataProviderStatus.Unavailable,
-                provider.Name,
-                new DataValidationIssue(
-                    DataValidationSeverity.Error,
-                    $"Data provider '{provider.Name}' exceeded its configured timeout."));
-        }
-        catch (OperationCanceledException)
-            when (cancellationToken.IsCancellationRequested)
-        {
-            if (providerTask is not null)
-            {
-                ObserveIncomplete(providerTask);
-            }
-
             throw;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            string detail = deadline.IsCancellationRequested
+                ? "exceeded its configured timeout."
+                : $"failed: {exception.Message}";
             return DataProviderResult<T>.Failure(
-                DataProviderStatus.Unavailable,
-                provider.Name,
-                new DataValidationIssue(
-                    DataValidationSeverity.Error,
-                    $"Data provider '{provider.Name}' failed: {exception.Message}"));
-        }
-        finally
-        {
-            providerCancellation?.Dispose();
+                DataProviderStatus.Unavailable, provider.Name,
+                new DataValidationIssue(DataValidationSeverity.Error,
+                    $"Data provider '{provider.Name}' {detail}"));
         }
     }
 
-    private static void ObserveIncomplete<T>(Task<DataProviderResult<T>> task)
+    private static async Task ObserveCompletionAsync<T>(Task<DataProviderResult<T>> task)
     {
-        if (task.IsCompleted)
+        try
         {
-            _ = task.Exception;
-            return;
+            await task.ConfigureAwait(false);
         }
-
-        _ = task.ContinueWith(
-            static completed => _ = completed.Exception,
-            CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted |
-                TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+        }
     }
 
     private static DataProviderResult<T> NormalizeResult<T>(
@@ -330,12 +279,12 @@ public static class DataPipeline
 
         if (policy.ProviderTimeout is TimeSpan timeout &&
             timeout != Timeout.InfiniteTimeSpan &&
-            timeout <= TimeSpan.Zero)
+            (timeout <= TimeSpan.Zero || timeout.TotalMilliseconds > uint.MaxValue - 1d))
         {
             throw new ArgumentOutOfRangeException(
                 nameof(policy),
                 timeout,
-                $"{nameof(policy.ProviderTimeout)} must be positive or Timeout.InfiniteTimeSpan when specified.");
+                $"{nameof(policy.ProviderTimeout)} must be a positive supported timer duration or Timeout.InfiniteTimeSpan.");
         }
     }
 }

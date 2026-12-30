@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using StandardDataPipeline.Source;
 
 namespace StandardJsonConfiguration.Source;
@@ -22,6 +23,7 @@ public static class StandardJsonConfiguration
         IReadOnlyList<IDataProvider<T>> providers =
             await JsonProviderCatalog.BuildAsync(
                 layout,
+                module.CreateDefault,
                 effectiveContract,
                 effectivePolicy,
                 cancellationToken).ConfigureAwait(false);
@@ -32,23 +34,43 @@ public static class StandardJsonConfiguration
             ToPipelinePolicy(effectivePolicy),
             cancellationToken).ConfigureAwait(false);
 
-        if (result.IsValid &&
+        if (result.Completed && result.IsValid &&
             effectivePolicy.PrimaryWriteBack is
                 PrimaryWriteBackMode.MissingOnly &&
             layout.PrimaryPath is string primaryPath &&
             PrimaryWasMissing(result, primaryPath))
         {
-            await JsonStore.WriteIfChangedAsync(
+            await JsonStore.CreateIfMissingAsync(
                 primaryPath,
                 module.CreateDefault(),
                 effectiveContract,
                 cancellationToken).ConfigureAwait(false);
         }
 
+        List<JsonConfigurationIssue> issues = [.. result.Issues.Select(ConvertIssue)];
+        if (providers is [JsonProvider<T> { Normalized: { } normalized } primary, ..])
+        {
+            try
+            {
+                await JsonStore.WriteIfChangedAsync(
+                    primary.Name,
+                    normalized,
+                    new JsonContract<JsonObject> { Options = effectiveContract.Options },
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException)
+            {
+                issues.Add(new(
+                    JsonConfigurationSeverity.Warning,
+                    $"JSON '{primary.Name}' could not be completed on disk: {exception.Message}"));
+            }
+        }
+
         return new(
             result.Value,
             result.AppliedSources,
-            [.. result.Issues.Select(ConvertIssue)],
+            issues,
             result.Completed);
     }
 
@@ -125,25 +147,6 @@ public static class StandardJsonConfiguration
 
     private static void ValidatePolicy(JsonConfigurationPolicy policy)
     {
-        if (policy.MaximumConcurrentFiles is int configured &&
-            configured <= 0)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(policy),
-                configured,
-                $"{nameof(policy.MaximumConcurrentFiles)} must be greater than zero when specified.");
-        }
-
-        if (policy.FileTimeout is TimeSpan timeout &&
-            timeout != Timeout.InfiniteTimeSpan &&
-            timeout <= TimeSpan.Zero)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(policy),
-                timeout,
-                $"{nameof(policy.FileTimeout)} must be positive or Timeout.InfiniteTimeSpan when specified.");
-        }
-
         if (policy.MaximumFileBytes is long maximum && maximum <= 0)
         {
             throw new ArgumentOutOfRangeException(
